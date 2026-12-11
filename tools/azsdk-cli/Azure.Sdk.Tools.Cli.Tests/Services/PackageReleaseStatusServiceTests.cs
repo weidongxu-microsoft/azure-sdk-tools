@@ -137,6 +137,45 @@ public class PackageReleaseStatusServiceTests
         Assert.That(result.ApiView?.StatusCode, Is.EqualTo(200));
     }
 
+    [TestCase("java", "1.2.0-beta.1", "repositoryNotSupported", true, true)]
+    [TestCase("java", "1.2.0-beta.1", "queryFailed", true, true)]
+    [TestCase("java", "1.2.0-beta.1", "missingApproval", true, false)]
+    [TestCase("java", "1.2.0-beta.1", "repositoryNotSupported", false, false)]
+    [TestCase("java", "1.2.0", "repositoryNotSupported", true, false)]
+    [TestCase("java", "1.2.0+build-with-hyphens", "repositoryNotSupported", true, false)]
+    [TestCase("javascript", "1.2.0-beta.1", "repositoryNotSupported", true, false)]
+    public async Task GetApprovalStatusAsync_PreservesJavaPrereleaseNameApprovalOnlyInFallback(
+        string language, string version, string hubReason, bool nameApproved, bool expectedApproval)
+    {
+        var hub = reviewHubServiceMock.Setup(x => x.GetReleaseGateStatusAsync(
+            "https://endpoint", language, "pkg", version, "hash", "", It.IsAny<CancellationToken>()));
+        if (hubReason == "queryFailed")
+        {
+            hub.ThrowsAsync(new HttpRequestException("hub failed", null, HttpStatusCode.ServiceUnavailable));
+        }
+        else
+        {
+            hub.ReturnsAsync(new ApiReviewHubReleaseGateResult { Reason = hubReason });
+        }
+
+        var apiViewReason = nameApproved ? "packageNameApproved" : "packageNamePending";
+        apiViewServiceMock.Setup(x => x.GetApprovalStatusAsync(language, "pkg", version, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApiViewReleaseStatusResult
+            {
+                IsApproved = false,
+                PackageNameApproved = nameApproved,
+                StatusCode = (int)(nameApproved ? HttpStatusCode.Created : HttpStatusCode.Accepted),
+                Reason = apiViewReason
+            });
+
+        var result = await service.GetApprovalStatusAsync("https://endpoint", language, "pkg", version, "hash", "", CancellationToken.None);
+
+        Assert.That(result.IsApproved, Is.EqualTo(expectedApproval));
+        Assert.That(result.FinalSource, Is.EqualTo(hubReason == "missingApproval" ? "ApiReviewHub" : "APIView"));
+        Assert.That(result.Reason, Is.EqualTo(hubReason == "missingApproval" ? hubReason : apiViewReason));
+        Assert.That(result.ApiView?.IsApproved, Is.False);
+    }
+
     [Test]
     public async Task GetApprovalStatusAsync_ReturnsReviewNotFound_WhenReviewHubRepositoryIsNotSupported_AndApiViewReturns404()
     {

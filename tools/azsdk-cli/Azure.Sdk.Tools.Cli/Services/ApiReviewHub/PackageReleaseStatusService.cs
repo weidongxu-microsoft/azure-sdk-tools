@@ -2,6 +2,7 @@ using Azure.Sdk.Tools.Cli.Models.ApiReviewHub;
 using Azure.Sdk.Tools.Cli.Services.APIView;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Azure.Sdk.Tools.Cli.Services.ApiReviewHub;
 
@@ -10,7 +11,7 @@ public interface IPackageReleaseStatusService
     Task<PackageReleaseStatusResult> GetApprovalStatusAsync(string endpoint, string language, string packageName, string packageVersion, string apiHash, string repoOwner, CancellationToken ct);
 }
 
-public class PackageReleaseStatusService(
+public partial class PackageReleaseStatusService(
     IApiReviewHubService apiReviewHubService,
     IAPIViewReleaseStatusService apiViewReleaseStatusService,
     ILogger<PackageReleaseStatusService> logger) : IPackageReleaseStatusService
@@ -80,9 +81,16 @@ public class PackageReleaseStatusService(
             var apiViewResult = await apiViewReleaseStatusService.GetApprovalStatusAsync(language, packageName, packageVersion, ct);
             result.ApiView = apiViewResult;
 
-            if (apiViewResult.IsApproved || !IsSuccessfulStatusCode(result.ReviewHub.StatusCode) || IsReviewHubNotApplicable(result.ReviewHub))
+            var useApiViewFallback = !IsSuccessfulStatusCode(result.ReviewHub.StatusCode) || IsReviewHubNotApplicable(result.ReviewHub);
+            if (apiViewResult.IsApproved || useApiViewFallback)
             {
-                result.IsApproved = apiViewResult.IsApproved;
+                // Preserve Java's legacy name-only prerelease approval when APIView is the fallback.
+                // Name-only approval must not override an explicit API Review Hub decision.
+                result.IsApproved = apiViewResult.IsApproved ||
+                    (useApiViewFallback &&
+                        apiViewResult.PackageNameApproved &&
+                        language.Equals("java", StringComparison.OrdinalIgnoreCase) &&
+                        JavaPrereleaseVersion().IsMatch(packageVersion));
                 result.FinalSource = "APIView";
                 result.Reason = apiViewResult.Reason;
             }
@@ -147,4 +155,7 @@ public class PackageReleaseStatusService(
 
     private static bool IsReviewHubNotApplicable(ApiReviewHubReleaseGateResult reviewHubResult) =>
         string.Equals(reviewHubResult.Reason, "repositoryNotSupported", StringComparison.OrdinalIgnoreCase);
+
+    [GeneratedRegex(@"^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z")]
+    private static partial Regex JavaPrereleaseVersion();
 }
